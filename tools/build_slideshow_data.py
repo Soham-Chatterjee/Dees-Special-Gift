@@ -70,7 +70,9 @@ def segment_main_subject(im_rgb, session):
 def detect_face_box(rgb_arr, alpha):
     """Locate approximate face center (cx, cy, rx, ry) from upper-body skin/foreground."""
     H, W = alpha.shape
-    y_top, y_bot = int(H * 0.05), max(int(H * 0.15), int(H * 0.50))
+    is_tall = (H / max(1, W)) > 1.35
+    y_top = int(H * 0.04)
+    y_bot = max(int(H * 0.18), int(H * (0.34 if is_tall else 0.52)))
     sub_rgb = rgb_arr[y_top:y_bot]
     sub_a = alpha[y_top:y_bot] > 0.45
 
@@ -78,20 +80,29 @@ def detect_face_box(rgb_arr, alpha):
     skin = sub_a & (R > 65.0) & (R > G * 1.04) & (G > B * 1.02) & ((R - B) > 14.0)
     num_lbl, labels, stats, centroids = cv2.connectedComponentsWithStats(skin.astype(np.uint8), connectivity=8)
     if num_lbl > 1:
-        best_lbl = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        best_lbl = 1
+        best_score = -1.0
+        for l_idx in range(1, num_lbl):
+            area = float(stats[l_idx, cv2.CC_STAT_AREA])
+            cy_rel = (float(centroids[l_idx][1]) + y_top) / max(1, H)
+            score = area / (1.0 + cy_rel * 2.5)
+            if score > best_score:
+                best_score = score
+                best_lbl = l_idx
         area = stats[best_lbl, cv2.CC_STAT_AREA]
-        if area > (W * H) * 0.004:
+        if area > (W * H) * 0.003:
             bx, by, bw, bh, _ = stats[best_lbl]
             fcx = float(centroids[best_lbl][0])
             fcy = float(centroids[best_lbl][1]) + y_top
             frx = max(W * 0.12, bw * 0.62)
-            fry = max(H * 0.09, bh * 0.65)
+            fry = max(H * 0.08, bh * 0.65)
             return (fcx, fcy, frx, fry)
 
-    ys, xs = np.where(alpha[: max(20, int(H * 0.40)), :] > 0.35)
+    head_bot = max(20, int(H * (0.26 if is_tall else 0.40)))
+    ys, xs = np.where(alpha[:head_bot, :] > 0.35)
     if len(xs) > 0:
-        return (float(xs.mean()), float(ys.mean()) + H * 0.04, W * 0.20, H * 0.14)
-    return (W * 0.5, H * 0.25, W * 0.20, H * 0.14)
+        return (float(xs.mean()), float(ys.mean()) + H * 0.03, W * 0.20, H * 0.12)
+    return (W * 0.5, H * (0.18 if is_tall else 0.28), W * 0.20, H * 0.12)
 
 
 def build_portrait_entry(path, session):

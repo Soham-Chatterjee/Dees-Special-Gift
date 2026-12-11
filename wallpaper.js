@@ -361,10 +361,13 @@
         const breathPanY = postSlideZoom * Math.cos(elapsed * 0.29) * 2.4;
 
         let baseS, baseOX, baseOY, closeS, closeOX, closeOY;
-        const fx = clamp(FACE_CX, SRC_W * 0.34, SRC_W * 0.66);
-        const fy = clamp(FACE_CY + SRC_H * 0.08, SRC_H * 0.22, SRC_H * 0.48);
         const aspectS = SRC_H / Math.max(1, SRC_W);
         const highlightFracY = aspectS > 1.35 ? 0.54 : 0.66;
+        const fx = clamp(FACE_CX, SRC_W * 0.34, SRC_W * 0.66);
+        const fy = aspectS > 1.35
+          ? clamp(FACE_CY + SRC_H * 0.08, SRC_H * 0.16, SRC_H * 0.40)
+          : clamp(FACE_CY, SRC_H * 0.22, SRC_H * 0.52);
+        const targetScreenYFrac = aspectS > 1.35 ? 0.40 : 0.47;
 
         if (vw > 820) {
           const leftZoneW = Math.max(300, this.countdownCenterX * 2.05);
@@ -398,10 +401,9 @@
             }
           }
 
-          closeOY = vh * 0.44 - fy * closeS;
+          closeOY = vh * targetScreenYFrac - fy * closeS;
           if (SRC_H * closeS >= vh) {
-            closeOY = clamp(closeOY, vh - SRC_H * closeS, 24);
-            closeOY = Math.min(24, Math.max(18, closeOY));
+            closeOY = clamp(closeOY, vh - SRC_H * closeS, 20);
           } else if (activePortrait.touchBottom) {
             closeOY = vh - SRC_H * closeS;
           } else {
@@ -423,7 +425,7 @@
             ? (vw - fitW) * 0.5
             : clamp(vw * 0.5 - fx * closeS, vw - fitW, 0);
 
-          closeOY = topSafe + availH * 0.45 - fy * closeS;
+          closeOY = topSafe + availH * targetScreenYFrac - fy * closeS;
           if (SRC_H * closeS >= availH) {
             closeOY = clamp(closeOY, vh - SRC_H * closeS, topSafe);
           } else if (activePortrait.touchBottom) {
