@@ -1,0 +1,6 @@
+venv/
+assets/*.jpg
+assets/*.JPG
+assets/*.jpeg
+assets/*.png
+.vercel

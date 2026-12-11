@@ -3,12 +3,38 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Living ASCII Portrait</title>
+  <title>Dipanwita's Day!</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400;1,500&family=Parisienne&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <canvas id="wallpaper" aria-label="Living ASCII Portrait Wallpaper"></canvas>
+  <canvas id="celebration-canvas" aria-hidden="true"></canvas>
+  <aside id="countdown-panel" class="countdown-panel" aria-live="polite">
+    <p id="countdown-message" class="countdown-message"></p>
+    <div class="countdown-divider" aria-hidden="true"></div>
+    <div id="countdown-timer" class="countdown-timer" aria-label="Time remaining">
+      <span id="cd-hours" class="cd-num">00</span><span class="cd-sep">:</span><span id="cd-minutes" class="cd-num">00</span><span class="cd-sep">:</span><span id="cd-seconds" class="cd-num">00</span>
+    </div>
+    <p id="birthday-note" class="birthday-note" hidden></p>
+    <div id="reasons-nav" class="reasons-nav" hidden>
+      <button id="reasons-prev" class="reasons-btn" type="button" aria-label="Previous note">‹</button>
+      <span id="reasons-counter" class="reasons-counter">24 little things</span>
+      <button id="reasons-next" class="reasons-btn" type="button" aria-label="Next note">›</button>
+    </div>
+    <p id="music-hint" class="music-hint" hidden>♪ click anywhere for music</p>
+  </aside>
+  <div id="star-whisper" class="star-whisper" role="status" aria-live="polite" hidden></div>
+  <div class="corner-controls">
+    <button id="bloom-toggle" class="bloom-toggle" type="button" aria-pressed="false" title="Toggle full-color portrait bloom">✦ color</button>
+    <button id="music-toggle" class="bloom-toggle" type="button" aria-pressed="false" title="Play or pause music" hidden>♪ music</button>
+  </div>
   <script src="portrait-data.js"></script>
+  <script src="slideshow-data.js"></script>
   <script src="wallpaper.js"></script>
+  <script src="countdown.js"></script>
 </body>
 </html>

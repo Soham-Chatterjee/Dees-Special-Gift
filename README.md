@@ -35,7 +35,10 @@ Living-ASCII-Portrait/
 ├── styles.css
 ├── portrait-data.js
 ├── wallpaper.js
-├── build_portrait_data.py
+├── assets/
+│   └── main_image.jpg
+├── tools/
+    └── build_portrait_data.py
 └── README.md
 ```
 
@@ -47,7 +50,7 @@ Living-ASCII-Portrait/
 | `styles.css` | Full-screen layout and styling |
 | `portrait-data.js` | Generated ASCII portrait data |
 | `wallpaper.js` | Animation engine, rendering, and interactions |
-| `build_portrait_data.py` | Python script for generating portrait data |
+| `tools/build_portrait_data.py` | Python script for generating portrait data from `assets/main_image.jpg` |
 
 ## 🚀 Getting Started
 
@@ -93,15 +96,15 @@ If you want to generate new portrait data, install the required dependencies:
 python3 -m pip install Pillow numpy
 ```
 
-Before running the script, update the image and output paths inside `build_portrait_data.py` to match your system.
+The generator reads `assets/main_image.jpg` (853×1280) and writes the generated data to the project root, where `index.html` loads it. It keeps this portrait's original aspect ratio and uses hand-traced masks for the subject, face, visible eye, hand, and hair.
 
 Then run:
 
 ```bash
-python3 build_portrait_data.py
+python3 tools/build_portrait_data.py
 ```
 
-This generates the updated `portrait-data.js` file.
+This regenerates `portrait-data.js` and diagnostic previews in `scratch/`.
 
 **Note:** Python is only required for regenerating portrait data. You don't need it to run the existing project through Live Server.
 

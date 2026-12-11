@@ -16,21 +16,25 @@
   const R_HAND  = 6;
   const R_BODY  = 7;
 
-  const COLS = DATA.cols;
-  const ROWS = DATA.rows;
-  const SRC_W = DATA.srcW;
-  const SRC_H = DATA.srcH;
-  const CELL_W = SRC_W / COLS;
-  const CELL_H = SRC_H / ROWS;
+  const PORTRAITS = [DATA].concat(Array.isArray(window.SLIDESHOW_DATA) ? window.SLIDESHOW_DATA : []);
+  let activePortraitIdx = 0;
+  let activePortrait = PORTRAITS[0];
+
+  let COLS = DATA.cols;
+  let ROWS = DATA.rows;
+  let SRC_W = DATA.srcW;
+  let SRC_H = DATA.srcH;
+  let CELL_W = SRC_W / COLS;
+  let CELL_H = SRC_H / ROWS;
   const RAMP = DATA.ramp;
   const RAMP_LEN = RAMP.length;
   const FALL_GLYPHS = ['.', ':', ',', ';', '-', '~', '+', '*', '!', '?'];
   const LID_SKIN_RAMP = [4, 6, 7, 8, 9, 12, 13, 14, 15]; // smooth skin texture chars: ;-~=+*#%@0
 
-  const FACE_CX = DATA.faceCenter[0] * SRC_W;
-  const FACE_CY = DATA.faceCenter[1] * SRC_H;
-  const EYE_MID_X = ((DATA.eyes.left.cx + DATA.eyes.right.cx) * 0.5) * SRC_W;
-  const EYE_MID_Y = ((DATA.eyes.left.cy + DATA.eyes.right.cy) * 0.5) * SRC_H;
+  let FACE_CX = DATA.faceCenter[0] * SRC_W;
+  let FACE_CY = DATA.faceCenter[1] * SRC_H;
+  let EYE_MID_X = DATA.eyes ? ((DATA.eyes.left.cx + DATA.eyes.right.cx) * 0.5) * SRC_W : FACE_CX;
+  let EYE_MID_Y = DATA.eyes ? ((DATA.eyes.left.cy + DATA.eyes.right.cy) * 0.5) * SRC_H : FACE_CY;
 
   // Timeline constants (seconds)
   const PHASE1_END = 5.0;     // 0–5s: top-to-bottom portrait materialization
@@ -48,6 +52,9 @@
   // Monochrome / cool-silver palette buckets (16 levels, pure black background)
   const BUCKETS = 16;
   const PALETTE = new Array(BUCKETS);
+  const PALETTE_R = new Uint8Array(BUCKETS);
+  const PALETTE_G = new Uint8Array(BUCKETS);
+  const PALETTE_B = new Uint8Array(BUCKETS);
   for (let i = 0; i < BUCKETS; i++) {
     const t = i / (BUCKETS - 1);
     const v = Math.round(32 + t * 223);
@@ -55,6 +62,9 @@
     const r = Math.min(255, Math.round(v * (0.97 + 0.03 * t)));
     const g = Math.min(255, Math.round(v * (0.985 + 0.015 * t)));
     const b = Math.min(255, Math.round(v + (t > 0.65 ? (t - 0.65) * 10 : 0)));
+    PALETTE_R[i] = r;
+    PALETTE_G[i] = g;
+    PALETTE_B[i] = b;
     PALETTE[i] = `rgb(${r},${g},${b})`;
   }
 
@@ -79,107 +89,188 @@
   }
 
   // =========================================================================
-  // CELL STORAGE (Typed arrays for zero-GC 60 FPS performance)
+  // CELL STORAGE (Typed arrays sized to largest portrait for zero-GC morphing)
   // =========================================================================
-  const rawCells = DATA.cells;
-  const N = rawCells.length;
+  let MAX_N = 0;
+  for (let p = 0; p < PORTRAITS.length; p++) {
+    if (PORTRAITS[p] && PORTRAITS[p].cells && PORTRAITS[p].cells.length > MAX_N) {
+      MAX_N = PORTRAITS[p].cells.length;
+    }
+  }
+  let N = DATA.cells.length;
 
-  const baseX       = new Float32Array(N);
-  const baseY       = new Float32Array(N);
-  const baseIdx     = new Uint8Array(N);
-  const baseLum     = new Uint8Array(N);
-  const regionArr   = new Uint8Array(N);
-  const hairWeight  = new Float32Array(N);
-  const hairStrand  = new Uint8Array(N);
-  const hairZone    = new Uint8Array(N);
-  const eyeU        = new Float32Array(N);
-  const eyeV        = new Float32Array(N);
-  const isHairEdge  = new Uint8Array(N);
+  const baseX       = new Float32Array(MAX_N);
+  const baseY       = new Float32Array(MAX_N);
+  const baseIdx     = new Uint8Array(MAX_N);
+  const baseLum     = new Uint8Array(MAX_N);
+  const regionArr   = new Uint8Array(MAX_N);
+  const hairWeight  = new Float32Array(MAX_N);
+  const hairStrand  = new Uint8Array(MAX_N);
+  const hairZone    = new Uint8Array(MAX_N);
+  const eyeU        = new Float32Array(MAX_N);
+  const eyeV        = new Float32Array(MAX_N);
+  const isHairEdge  = new Uint8Array(MAX_N);
 
   // Per-cell deterministic animation seeds
-  const seedA       = new Float32Array(N);
-  const seedB       = new Float32Array(N);
-  const seedC       = new Float32Array(N);
+  const seedA       = new Float32Array(MAX_N);
+  const seedB       = new Float32Array(MAX_N);
+  const seedC       = new Float32Array(MAX_N);
 
   // Phase 1 materialization schedule per cell
-  const spawnTime   = new Float32Array(N);
-  const lockTime    = new Float32Array(N);
-  const fallStartY  = new Float32Array(N);
-  const fallDriftX  = new Float32Array(N);
-  const floatHold   = new Float32Array(N); // >0 for cells that briefly float before locking
+  const spawnTime   = new Float32Array(MAX_N);
+  const lockTime    = new Float32Array(MAX_N);
+  const fallStartY  = new Float32Array(MAX_N);
+  const fallDriftX  = new Float32Array(MAX_N);
+  const floatHold   = new Float32Array(MAX_N); // >0 for cells that briefly float before locking
 
-  // Interactive cursor spring-damper state per cell
-  const curOffX     = new Float32Array(N);
-  const curOffY     = new Float32Array(N);
-  const curVelX     = new Float32Array(N);
-  const curVelY     = new Float32Array(N);
+  // Interactive cursor spring-damper & ripple color-reveal state per cell
+  const curOffX     = new Float32Array(MAX_N);
+  const curOffY     = new Float32Array(MAX_N);
+  const curVelX     = new Float32Array(MAX_N);
+  const curVelY     = new Float32Array(MAX_N);
+  const colR        = new Uint8Array(MAX_N);
+  const colG        = new Uint8Array(MAX_N);
+  const colB        = new Uint8Array(MAX_N);
+  const colorReveal = new Float32Array(MAX_N);
+  let hasColorData  = false;
+
+  // Stardust morph buffers (for seamless transitions between portraits)
+  const lastSX      = new Float32Array(MAX_N);
+  const lastSY      = new Float32Array(MAX_N);
+  const lastLum     = new Float32Array(MAX_N);
+  const lastChar    = new Uint8Array(MAX_N);
+  const morphFromX  = new Float32Array(MAX_N);
+  const morphFromY  = new Float32Array(MAX_N);
+  const morphFromLum  = new Float32Array(MAX_N);
+  const morphFromChar = new Uint8Array(MAX_N);
+  let morphActive   = false;
+  let morphProgress = 1.0;
+  let morphPrevN    = 0;
+  const MORPH_DUR   = 1.35;
 
   // Outer hair edge indices for stray drifting hair characters
   const hairEdgeIndices = [];
 
-  for (let i = 0; i < N; i++) {
-    const cell = rawCells[i];
-    const col = cell[0];
-    const row = cell[1];
-    const idx = cell[2];
-    const lum = cell[3];
-    const reg = cell[4];
-    const hw  = cell[5] / 100;
-    const hs  = cell[6];
-    const hz  = cell[7];
-    const uOrEdge = cell[8];
-    const vInt    = cell[9];
+  function loadPortraitData(portrait, skipIntro) {
+    activePortrait = portrait;
+    COLS = portrait.cols;
+    ROWS = portrait.rows;
+    SRC_W = portrait.srcW;
+    SRC_H = portrait.srcH;
+    CELL_W = SRC_W / COLS;
+    CELL_H = SRC_H / ROWS;
+    FACE_CX = portrait.faceCenter[0] * SRC_W;
+    FACE_CY = portrait.faceCenter[1] * SRC_H;
+    EYE_MID_X = portrait.eyes ? ((portrait.eyes.left.cx + portrait.eyes.right.cx) * 0.5) * SRC_W : FACE_CX;
+    EYE_MID_Y = portrait.eyes ? ((portrait.eyes.left.cy + portrait.eyes.right.cy) * 0.5) * SRC_H : FACE_CY;
 
-    baseX[i]      = (col + 0.5) * CELL_W;
-    baseY[i]      = (row + 0.5) * CELL_H;
-    baseIdx[i]    = idx;
-    baseLum[i]    = lum;
-    regionArr[i]  = reg;
-    hairWeight[i] = hw;
-    hairStrand[i] = hs;
-    hairZone[i]   = hz;
+    const rawCells = portrait.cells;
+    N = rawCells.length;
+    hairEdgeIndices.length = 0;
 
-    if (reg === R_EYE_L || reg === R_EYE_R) {
-      eyeU[i] = uOrEdge / 100;
-      eyeV[i] = vInt / 100;
-    } else if (reg === R_HAIR && uOrEdge === 1) {
-      isHairEdge[i] = 1;
-      hairEdgeIndices.push(i);
+    for (let i = 0; i < N; i++) {
+      const cell = rawCells[i];
+      const col = cell[0];
+      const row = cell[1];
+      const idx = cell[2];
+      const lum = cell[3];
+      const reg = cell[4];
+      const hw  = cell[5] / 100;
+      const hs  = cell[6];
+      const hz  = cell[7];
+      const uOrEdge = cell[8];
+      const vInt    = cell[9];
+
+      baseX[i]      = (col + 0.5) * CELL_W;
+      baseY[i]      = (row + 0.5) * CELL_H;
+      baseIdx[i]    = idx;
+      baseLum[i]    = lum;
+      regionArr[i]  = reg;
+      hairWeight[i] = hw;
+      hairStrand[i] = hs;
+      hairZone[i]   = hz;
+      isHairEdge[i] = 0;
+      curOffX[i]    = 0;
+      curOffY[i]    = 0;
+      curVelX[i]    = 0;
+      curVelY[i]    = 0;
+
+      if (cell.length > 10 && cell[10] !== undefined) {
+        const packed = cell[10];
+        colR[i] = (packed >> 16) & 255;
+        colG[i] = (packed >> 8) & 255;
+        colB[i] = packed & 255;
+        hasColorData = true;
+      }
+
+      if (reg === R_EYE_L || reg === R_EYE_R) {
+        eyeU[i] = uOrEdge / 100;
+        eyeV[i] = vInt / 100;
+      } else if (reg === R_HAIR && uOrEdge === 1) {
+        isHairEdge[i] = 1;
+        hairEdgeIndices.push(i);
+      }
+
+      const r1 = hash01(i * 1.13 + row * 7.3 + col * 3.1);
+      const r2 = hash01(i * 2.71 + col * 11.9 + row * 1.7);
+      const r3 = hash01(i * 4.37 + row * 5.9 + col * 13.3);
+      seedA[i] = r1;
+      seedB[i] = r2;
+      seedC[i] = r3;
+
+      if (skipIntro) {
+        lockTime[i]   = 0;
+        spawnTime[i]  = 0;
+        fallStartY[i] = 0;
+        fallDriftX[i] = 0;
+        floatHold[i]  = 0;
+      } else {
+        const rowFrac = row / Math.max(1, ROWS - 1);
+        const colWave = Math.sin(col * 0.075 + row * 0.04) * 0.14 + (r1 - 0.5) * 0.24;
+        const targetT = 0.58 + rowFrac * 4.05 + colWave;
+        const fallDur = 0.58 + r2 * 0.68;
+
+        lockTime[i]   = clamp(targetT, 0.35, PHASE1_END - 0.06);
+        spawnTime[i]  = Math.max(0.02, lockTime[i] - fallDur);
+        fallStartY[i] = -(115 + r3 * 225 + (1 - rowFrac) * 55);
+        fallDriftX[i] = (r1 - 0.5) * 56;
+        floatHold[i]  = r3 > 0.76 ? (0.14 + (r3 - 0.76) * 0.72) : 0;
+      }
     }
-
-    const r1 = hash01(i * 1.13 + row * 7.3 + col * 3.1);
-    const r2 = hash01(i * 2.71 + col * 11.9 + row * 1.7);
-    const r3 = hash01(i * 4.37 + row * 5.9 + col * 13.3);
-    seedA[i] = r1;
-    seedB[i] = r2;
-    seedC[i] = r3;
-
-    // Top-to-bottom progressive materialization across 0.0s – 5.0s
-    const rowFrac = row / (ROWS - 1);
-    // Organic lateral ripple so each row builds gracefully instead of like a rigid scanline
-    const colWave = Math.sin(col * 0.075 + row * 0.04) * 0.14 + (r1 - 0.5) * 0.24;
-    const targetT = 0.58 + rowFrac * 4.05 + colWave;
-    const fallDur = 0.58 + r2 * 0.68;
-
-    lockTime[i]   = clamp(targetT, 0.35, PHASE1_END - 0.06);
-    spawnTime[i]  = Math.max(0.02, lockTime[i] - fallDur);
-    fallStartY[i] = -(115 + r3 * 225 + (1 - rowFrac) * 55);
-    fallDriftX[i] = (r1 - 0.5) * 56;
-    // ~24% of characters briefly hover/float before locking softly into place
-    floatHold[i]  = r3 > 0.76 ? (0.14 + (r3 - 0.76) * 0.72) : 0;
   }
 
+  loadPortraitData(DATA, false);
+
   // Pre-allocated bucket draw buffers for main pass (zero per-frame GC)
-  const bucketChar = Array.from({ length: BUCKETS }, () => new Uint8Array(N));
-  const bucketX    = Array.from({ length: BUCKETS }, () => new Float32Array(N));
-  const bucketY    = Array.from({ length: BUCKETS }, () => new Float32Array(N));
+  const bucketChar = Array.from({ length: BUCKETS }, () => new Uint8Array(MAX_N));
+  const bucketX    = Array.from({ length: BUCKETS }, () => new Float32Array(MAX_N));
+  const bucketY    = Array.from({ length: BUCKETS }, () => new Float32Array(MAX_N));
   const bucketCnt  = new Int32Array(BUCKETS);
 
+  // Pre-allocated color-reveal draw buffer + lazy quantized CSS string cache
+  const colorChar  = new Uint8Array(MAX_N);
+  const colorX     = new Float32Array(MAX_N);
+  const colorY     = new Float32Array(MAX_N);
+  const colorKey   = new Int32Array(MAX_N);
+  let colorCnt     = 0;
+  const colorCssCache = new Map();
+  function getColorCss(key) {
+    let s = colorCssCache.get(key);
+    if (s === undefined) {
+      const r = (key >> 12) & 255;
+      const g = (key >> 6) & 63;
+      const b = key & 63;
+      s = `rgb(${r},${g << 2},${b << 2})`;
+      if (colorCssCache.size < 4096) colorCssCache.set(key, s);
+    }
+    return s;
+  }
+
   // Pre-allocated glow pass buffer (only brightest highlights + eye shimmer)
-  const glowChar = new Uint8Array(N);
-  const glowX    = new Float32Array(N);
-  const glowY    = new Float32Array(N);
-  const glowAlpha = new Float32Array(N);
+  const glowChar = new Uint8Array(MAX_N);
+  const glowX    = new Float32Array(MAX_N);
+  const glowY    = new Float32Array(MAX_N);
+  const glowAlpha = new Float32Array(MAX_N);
   let glowCnt = 0;
 
   // =========================================================================
@@ -197,6 +288,7 @@
     baseOffsetX: 0,
     baseOffsetY: 0,
     zoomProgress: 0,
+    countdownCenterX: 0,
 
     resize() {
       vw = window.innerWidth;
@@ -212,10 +304,14 @@
       glowCanvas.height = Math.max(1, Math.round(vh * 0.28));
 
       // Compute seamless full-screen base framing:
-      // Portrait occupies x: 294..1024 (730px wide) with dramatic black space on left.
-      // Anchor bottom-right cleanly on standard widescreen laptops so right shoulder never floats.
       const aspect = vw / Math.max(1, vh);
-      if (aspect >= 1.28) {
+      if (DATA.layout === 'portrait') {
+        this.baseScale = Math.min(vw / SRC_W, (vh * 0.98) / SRC_H);
+        const drawnW = SRC_W * this.baseScale;
+        // Anchor flush to the right edge on widescreen so the cropped right border blends into the bezel
+        this.baseOffsetX = vw > drawnW ? vw - (SRC_W - 6) * this.baseScale : (vw - drawnW) * 0.5;
+        this.baseOffsetY = vh - SRC_H * this.baseScale;
+      } else if (aspect >= 1.28) {
         const sH = vh / SRC_H;
         const sW = vw / SRC_W;
         this.baseScale = Math.max(sH, sW);
@@ -232,16 +328,125 @@
         this.baseOffsetX = vw - SRC_W * this.baseScale;
         this.baseOffsetY = (vh - SRC_H * this.baseScale) * 0.5;
       }
+
+      // Compute horizontal center of the empty space on the left once main portrait zooms in
+      const mainP = PORTRAITS[0];
+      const mainScale0 = Math.min(vw / mainP.srcW, (vh * 0.98) / mainP.srcH);
+      const desiredCloseHeight = mainP.layout === 'portrait' ? 580 : 325;
+      const desiredCloseWidth  = mainP.layout === 'portrait' ? 540 : 465;
+      const closeScale = Math.min(vh / desiredCloseHeight, vw / desiredCloseWidth);
+      const settledScale = Math.max(mainScale0 * 1.48, Math.min(mainScale0 * 2.12, closeScale));
+      const focusX = mainP.layout === 'portrait' ? mainP.faceCenter[0] * mainP.srcW : mainP.faceCenter[0] * mainP.srcW - 14;
+      let settledOffsetX = vw * (mainP.layout === 'portrait' ? 0.50 : 0.515) - focusX * settledScale;
+      if (mainP.layout === 'portrait') {
+        settledOffsetX = Math.max(settledOffsetX, vw - (mainP.srcW - 6) * settledScale);
+      }
+      const leftSubjectPx = mainP.layout === 'portrait' ? 98 : 295;
+      const leftEdgeScreenX = Math.max(0, settledOffsetX + leftSubjectPx * settledScale);
+      this.countdownCenterX = leftEdgeScreenX * 0.5;
+      if (countdownPanel && countdownPanel.style && vw > 820) {
+        countdownPanel.style.setProperty('--cd-x', `${this.countdownCenterX.toFixed(1)}px`);
+      }
     },
 
     update(elapsed) {
-      // Phase 2: Smooth cinematic face zoom from 7.0s to 10.4s
+      // Slideshow portraits reveal full-frame during morph/hold, then smoothly zoom into the highlight
+      if (activePortrait.layout === 'slide') {
+        const SLIDE_HOLD_END = 2.00;
+        const SLIDE_ZOOM_END = 4.95;
+        const szp = smootherstep(SLIDE_HOLD_END, SLIDE_ZOOM_END, slideAge);
+        const postSlideZoom = smoothstep(SLIDE_ZOOM_END, SLIDE_ZOOM_END + 1.8, slideAge);
+        const breathZoom = postSlideZoom * Math.sin(elapsed * 0.34) * 0.016;
+        const breathPanX = postSlideZoom * Math.sin(elapsed * 0.23) * 3.2;
+        const breathPanY = postSlideZoom * Math.cos(elapsed * 0.29) * 2.4;
+
+        let baseS, baseOX, baseOY, closeS, closeOX, closeOY;
+        const fx = clamp(FACE_CX, SRC_W * 0.34, SRC_W * 0.66);
+        const fy = clamp(FACE_CY + SRC_H * 0.08, SRC_H * 0.22, SRC_H * 0.48);
+        const aspectS = SRC_H / Math.max(1, SRC_W);
+        const highlightFracY = aspectS > 1.35 ? 0.54 : 0.66;
+
+        if (vw > 820) {
+          const leftZoneW = Math.max(300, this.countdownCenterX * 2.05);
+          const availX0 = leftZoneW + 16;
+          const availW = Math.max(240, vw - availX0);
+
+          if (activePortrait.touchRight) {
+            baseS = Math.min(availW / SRC_W, (vh * 0.96) / SRC_H);
+            baseOX = vw - (SRC_W - 4) * baseS;
+          } else {
+            baseS = Math.min((availW * 0.92) / SRC_W, (vh * 0.94) / SRC_H);
+            baseOX = availX0 + (availW - SRC_W * baseS) * 0.5;
+          }
+          baseOY = activePortrait.touchBottom
+            ? vh - SRC_H * baseS
+            : (vh - SRC_H * baseS) * 0.52;
+
+          const desiredCloseH = SRC_H * highlightFracY;
+          const desiredCloseW = activePortrait.touchRight ? SRC_W * 0.96 : SRC_W * 0.94;
+          const rawCloseS = Math.min(vh / desiredCloseH, availW / desiredCloseW);
+          closeS = Math.max(baseS * 1.24, Math.min(baseS * 2.05, rawCloseS));
+          if (activePortrait.touchRight) {
+            closeS = Math.min(closeS, (availW + 36) / SRC_W);
+            closeOX = vw - (SRC_W - 4) * closeS;
+          } else {
+            const fitW = SRC_W * closeS;
+            if (fitW <= availW) {
+              closeOX = clamp(availX0 + availW * 0.5 - fx * closeS, availX0, vw - fitW);
+            } else {
+              closeOX = availX0 + (availW - fitW) * 0.5;
+            }
+          }
+
+          closeOY = vh * 0.44 - fy * closeS;
+          if (SRC_H * closeS >= vh) {
+            closeOY = clamp(closeOY, vh - SRC_H * closeS, 24);
+            closeOY = Math.min(24, Math.max(18, closeOY));
+          } else if (activePortrait.touchBottom) {
+            closeOY = vh - SRC_H * closeS;
+          } else {
+            closeOY = (vh - SRC_H * closeS) * 0.5;
+          }
+        } else {
+          const topSafe = Math.min(190, vh * 0.25);
+          const availH = Math.max(260, vh - topSafe);
+          baseS = Math.min((vw * 0.94) / SRC_W, availH / SRC_H);
+          baseOX = (vw - SRC_W * baseS) * 0.5;
+          baseOY = activePortrait.touchBottom
+            ? vh - SRC_H * baseS
+            : topSafe + (availH - SRC_H * baseS) * 0.5;
+
+          const rawCloseS = Math.min((vw * 1.08) / SRC_W, availH / (SRC_H * highlightFracY));
+          closeS = Math.max(baseS * 1.22, Math.min(baseS * 1.85, rawCloseS));
+          const fitW = SRC_W * closeS;
+          closeOX = fitW <= vw
+            ? (vw - fitW) * 0.5
+            : clamp(vw * 0.5 - fx * closeS, vw - fitW, 0);
+
+          closeOY = topSafe + availH * 0.45 - fy * closeS;
+          if (SRC_H * closeS >= availH) {
+            closeOY = clamp(closeOY, vh - SRC_H * closeS, topSafe);
+          } else if (activePortrait.touchBottom) {
+            closeOY = vh - SRC_H * closeS;
+          }
+        }
+
+        const curS = baseS + (closeS - baseS) * szp;
+        const finalS = curS * (1 + breathZoom);
+        this.scale = finalS;
+        this.offsetX = baseOX + (closeOX - baseOX) * szp + (activePortrait.touchRight ? 0 : breathPanX);
+        this.offsetY = baseOY + (closeOY - baseOY) * szp + (activePortrait.touchBottom ? 0 : breathPanY);
+        this.zoomProgress = szp;
+        return;
+      }
+
+      // Phase 2: Smooth cinematic face zoom from 7.0s to 10.4s for the main portrait
       const zp = smootherstep(REVEAL_END, ZOOM_END, elapsed);
       this.zoomProgress = zp;
 
-      // Target close-up framing: eyes, bindi, nose, smile, upper mehendi hand & flowing side hair
-      const desiredCloseHeight = 325; // portrait units spanning crown-hair to chin/upper-hand
-      const desiredCloseWidth  = 465; // portrait units spanning left waves to right waves
+      // Target close-up framing: eyes, bindi, nose, smile, upper hand & flowing side hair
+      const desiredCloseHeight = DATA.layout === 'portrait' ? 580 : 325;
+      const desiredCloseWidth  = DATA.layout === 'portrait' ? 540 : 465;
       const closeScale = Math.min(vh / desiredCloseHeight, vw / desiredCloseWidth);
       const targetScale = Math.max(this.baseScale * 1.48, Math.min(this.baseScale * 2.12, closeScale));
 
@@ -252,13 +457,17 @@
       const breathPanY = postZoom * (Math.cos((elapsed - ZOOM_END) * 0.29) * 3.0);
 
       // Focus point in portrait coordinates: eyes/bindi/nose/smile slightly centered
-      const focusX = FACE_CX - 14 + breathPanX;
-      const focusY = FACE_CY + 6 + breathPanY;
+      const focusX = (DATA.layout === 'portrait' ? FACE_CX : FACE_CX - 14) + breathPanX;
+      const focusY = (DATA.layout === 'portrait' ? FACE_CY : FACE_CY + 6) + breathPanY;
 
       const curScale = this.baseScale + (targetScale - this.baseScale) * zp;
       const finalScale = curScale * (1 + breathZoom);
 
-      const closeOffsetX = vw * 0.515 - focusX * finalScale;
+      let closeOffsetX = vw * (DATA.layout === 'portrait' ? 0.50 : 0.515) - focusX * finalScale;
+      if (DATA.layout === 'portrait') {
+        // Keep the right portrait edge anchored at or past the right screen edge during/after zoom
+        closeOffsetX = Math.max(closeOffsetX, vw - (SRC_W - 6) * finalScale);
+      }
       const closeOffsetY = vh * 0.495 - focusY * finalScale;
 
       // Smoothly interpolate full-portrait anchor to face-centered close-up anchor
@@ -290,9 +499,9 @@
   // =========================================================================
   const INTRO_PARTICLES = 135;
   const introP = Array.from({ length: INTRO_PARTICLES }, (_, k) => ({
-    x: 280 + hash01(k * 9.1) * (SRC_W - 290),
+    x: hash01(k * 9.1) * SRC_W,
     y: -hash01(k * 5.7) * 380,
-    speed: 90 + hash01(k * 3.3) * 155,
+    speed: (90 + hash01(k * 3.3) * 155) * (SRC_H > 800 ? 1.55 : 1.0),
     swayAmp: 3 + hash01(k * 7.9) * 8,
     swayFreq: 1.2 + hash01(k * 2.1) * 1.8,
     phase: hash01(k * 13.7) * Math.PI * 2,
@@ -305,20 +514,24 @@
   // =========================================================================
   const STRAY_COUNT = 54;
   const strayParticles = [];
-  if (hairEdgeIndices.length > 0) {
-    for (let k = 0; k < STRAY_COUNT; k++) {
-      const homeIdx = hairEdgeIndices[Math.floor(hash01(k * 11.7 + 3.1) * hairEdgeIndices.length)];
-      strayParticles.push({
-        homeIdx,
-        phase: hash01(k * 6.3 + 1.9) * 14.0,
-        period: 4.8 + hash01(k * 8.9) * 4.4,
-        driftX: (baseX[homeIdx] < 600 ? -1 : 1) * (16 + hash01(k * 4.7) * 38),
-        driftY: -8 + hash01(k * 15.1) * 34,
-        curlFreq: 1.4 + hash01(k * 3.9) * 1.6,
-        glyphIdx: 1 + Math.floor(hash01(k * 19.3) * 6),
-      });
+  function rebuildStrayParticles() {
+    strayParticles.length = 0;
+    if (hairEdgeIndices.length > 0) {
+      for (let k = 0; k < STRAY_COUNT; k++) {
+        const homeIdx = hairEdgeIndices[Math.floor(hash01(k * 11.7 + 3.1) * hairEdgeIndices.length)];
+        strayParticles.push({
+          homeIdx,
+          phase: hash01(k * 6.3 + 1.9) * 14.0,
+          period: 4.8 + hash01(k * 8.9) * 4.4,
+          driftX: (baseX[homeIdx] < SRC_W * 0.5 ? -1 : 1) * (16 + hash01(k * 4.7) * 38),
+          driftY: -8 + hash01(k * 15.1) * 34,
+          curlFreq: 1.4 + hash01(k * 3.9) * 1.6,
+          glyphIdx: 1 + Math.floor(hash01(k * 19.3) * 6),
+        });
+      }
     }
   }
+  rebuildStrayParticles();
 
   // Smooth organic invisible-breeze gust envelope (runs continuously forever)
   function computeWindState(t) {
@@ -404,12 +617,13 @@
       }
 
       // 2) Subtle eye tracking (follows cursor naturally, plus calm micro-movements when idle)
+      const gazeScale = DATA.eyes.gazeScale ?? 1.0;
       this.idleSaccadeTimer -= dt;
       if (this.idleSaccadeTimer <= 0) {
         this.idleSaccadeTimer = 2.2 + Math.random() * 3.6;
         // Very subtle contemplative idle glance
-        this.idleTargetX = (Math.random() - 0.5) * 0.14;
-        this.idleTargetY = (Math.random() - 0.5) * 0.08;
+        this.idleTargetX = (Math.random() - 0.5) * 0.14 * gazeScale;
+        this.idleTargetY = (Math.random() - 0.5) * 0.08 * gazeScale;
       }
 
       const cursorActiveWeight = cursor.active ? clamp(1 - cursor.idleTime / 4.5, 0, 1) : 0;
@@ -417,8 +631,8 @@
         const dx = cursor.px - EYE_MID_X;
         const dy = cursor.py - EYE_MID_Y;
         // Soft atan curve so nearby cursor tracking feels fluid and distant cursor stays natural
-        const cx = Math.atan(dx / 155) * (2 / Math.PI) * 0.27;
-        const cy = Math.atan(dy / 135) * (2 / Math.PI) * 0.17;
+        const cx = Math.atan(dx / 155) * (2 / Math.PI) * 0.27 * gazeScale;
+        const cy = Math.atan(dy / 135) * (2 / Math.PI) * 0.17 * gazeScale;
         this.targetGazeX = cx * cursorActiveWeight + this.idleTargetX * (1 - cursorActiveWeight);
         this.targetGazeY = cy * cursorActiveWeight + this.idleTargetY * (1 - cursorActiveWeight);
       } else {
@@ -442,14 +656,17 @@
       const b = this.blink;
 
       // Curved almond eyelid sweep boundaries (gently curved downward crescent at closed)
-      const lidTop = -1.06 + b * 1.76; // sweeps smoothly top -> lower-middle crescent
+      const lidStart = DATA.eyes.lidStart ?? -1.06;
+      const lidSpan  = DATA.eyes.lidSpan ?? 1.76;
+      const lidTop = b <= 0.03 ? -1.25 : lidStart + b * lidSpan; // sweeps smoothly top -> lower-middle crescent
       const lidBot =  1.06 - b * 0.18; // subtle natural lower-lid rise
 
       // Smooth rounded eyelid dome shading: brighter at center-lower dome, softly shaded at corners & upper crease
       const dome = Math.cos(u * 1.25) * 34 + Math.sin((v + 0.55) * 1.25) * 24;
       const creaseShadow = smoothstep(-0.35, -1.0, v) * 36;
       const microTex = (seedA[i] - 0.5) * 14;
-      const lidSkinLum = clamp(154 + dome - creaseShadow + microTex, 68, 212);
+      const lidBase = DATA.layout === 'portrait' ? 140 : 154;
+      const lidSkinLum = clamp(lidBase + dome - creaseShadow + microTex, 68, 212);
 
       // 1) Covered by descending upper eyelid
       if (v < lidTop - 0.19) {
@@ -475,8 +692,8 @@
       const gy = this.gazeY;
 
       // Resting iris center in normalized almond coords
-      const restU = -0.05;
-      const restV = -0.04;
+      const restU = DATA.eyes.restU ?? -0.05;
+      const restV = DATA.eyes.restV ?? -0.04;
       const irisRU = 0.42;
       const irisRV = 0.66;
 
@@ -497,10 +714,11 @@
       }
 
       // Delicate specular white catchlight moving softly with her iris
-      const catchU = restU + gx + 0.18;
-      const catchV = restV + gy - 0.22;
+      const catchU = restU + gx + (DATA.layout === 'portrait' ? 0.10 : 0.18);
+      const catchV = restV + gy + (DATA.layout === 'portrait' ? -0.06 : -0.22);
       const dCatch = Math.hypot((u - catchU) / 0.25, (v - catchV) / 0.36);
-      const catchAmt = (1 - smoothstep(0.0, 1.0, dCatch)) * (1 - b);
+      const catchScale = DATA.layout === 'portrait' ? 0.45 : 1.0;
+      const catchAmt = (1 - smoothstep(0.0, 1.0, dCatch)) * (1 - b) * catchScale;
 
       // Delicate white shimmer along eye catchlight & inner eye highlight
       const shimmerStrength = catchAmt * (0.72 + 0.28 * this.shimmerPulse);
@@ -573,18 +791,18 @@
         this.prevPy = newPy;
 
         // Spawn soft concentric ASCII ripple when cursor glides across portrait
-        if (this.speed > 55 && this.rippleCooldown <= 0) {
+        if (this.speed > 28 && this.rippleCooldown <= 0) {
           if (ripples.length >= MAX_RIPPLES) ripples.shift();
           ripples.push({
             x: newPx,
             y: newPy,
             radius: 10,
-            maxRadius: 95 + Math.min(85, this.speed * 0.14),
-            strength: Math.min(1.0, 0.35 + this.speed / 480),
+            maxRadius: 105 + Math.min(90, this.speed * 0.15),
+            strength: Math.min(1.0, 0.42 + this.speed / 440),
             age: 0,
-            life: 0.95,
+            life: 1.15,
           });
-          this.rippleCooldown = 0.11;
+          this.rippleCooldown = 0.10;
         }
       } else {
         const decay = Math.exp(-dt * 7);
@@ -628,21 +846,354 @@
   window.addEventListener('blur', () => cursor.onLeave(), { passive: true });
 
   // =========================================================================
+  // 6. DEC 12 NIGHT SKY CONSTELLATIONS + HIDDEN MEMORY STARS
+  // =========================================================================
+  const starWhisperEl = document.getElementById('star-whisper');
+  const bloomToggleBtn = document.getElementById('bloom-toggle');
+
+  // Authentic mid-December northern midnight constellations (normalized to left sky region)
+  const CONSTELLATIONS = [
+    {
+      name: 'Orion',
+      // Betelgeuse, Bellatrix, Belt (Alnitak, Alnilam, Mintaka), Saiph, Rigel
+      stars: [
+        [0.42, 0.36, 1.5], [0.58, 0.38, 1.2],
+        [0.46, 0.49, 1.1], [0.50, 0.48, 1.15], [0.54, 0.47, 1.1],
+        [0.44, 0.62, 1.0], [0.60, 0.60, 1.45],
+      ],
+      edges: [[0,1],[0,2],[1,4],[2,3],[3,4],[2,5],[4,6],[5,6]],
+    },
+    {
+      name: 'Cassiopeia',
+      stars: [
+        [0.14, 0.12, 1.1], [0.22, 0.17, 1.15], [0.30, 0.13, 1.2],
+        [0.37, 0.19, 1.1], [0.46, 0.14, 1.1],
+      ],
+      edges: [[0,1],[1,2],[2,3],[3,4]],
+    },
+    {
+      name: 'Taurus',
+      stars: [
+        [0.74, 0.18, 1.4], [0.68, 0.15, 0.9], [0.64, 0.12, 0.9],
+        [0.71, 0.22, 0.9], [0.67, 0.25, 0.95], [0.83, 0.12, 1.05],
+      ],
+      edges: [[0,1],[1,2],[0,3],[3,4],[0,5]],
+    },
+    {
+      name: 'Canis Major',
+      // Sirius + major stars in lower-left sky
+      stars: [
+        [0.64, 0.77, 1.75], [0.55, 0.81, 1.05], [0.69, 0.86, 1.1],
+        [0.62, 0.91, 1.15], [0.75, 0.92, 1.05],
+      ],
+      edges: [[0,1],[0,2],[2,3],[2,4],[3,4]],
+    },
+  ];
+
+  // Faint deterministic background starfield across the entire dark sky
+  const FIELD_STARS = Array.from({ length: 78 }, (_, k) => ({
+    nx: hash01(k * 7.13 + 0.41),
+    ny: hash01(k * 13.37 + 1.92),
+    size: 0.55 + hash01(k * 3.91) * 0.95,
+    phase: hash01(k * 19.7) * Math.PI * 2,
+    freq: 0.9 + hash01(k * 5.3) * 1.9,
+    alpha: 0.12 + hash01(k * 11.1) * 0.24,
+  }));
+
+  // 5 hidden golden memory stars placed in the left sky outside the central countdown band
+  const MEMORY_STARS = [
+    { rx: 0.24, ry: 0.14, phase: 0.2 },
+    { rx: 0.72, ry: 0.20, phase: 1.5 },
+    { rx: 0.44, ry: 0.29, phase: 2.8 },
+    { rx: 0.30, ry: 0.74, phase: 4.1 },
+    { rx: 0.74, ry: 0.83, phase: 5.3 },
+  ];
+
+  let activeWhisperIdx = -1;
+  let whisperShowTimer = null;
+
+  function updateMemoryWhisper(idx, sx, sy) {
+    if (!starWhisperEl) return;
+    const whispers = window.COUNTDOWN_CONFIG && Array.isArray(window.COUNTDOWN_CONFIG.starWhispers)
+      ? window.COUNTDOWN_CONFIG.starWhispers
+      : null;
+    if (idx < 0 || !whispers || !whispers[idx]) {
+      if (activeWhisperIdx !== -1) {
+        activeWhisperIdx = -1;
+        starWhisperEl.classList.remove('is-shown');
+        if (whisperShowTimer) clearTimeout(whisperShowTimer);
+        whisperShowTimer = setTimeout(() => {
+          if (activeWhisperIdx === -1) starWhisperEl.hidden = true;
+        }, 280);
+      }
+      return;
+    }
+    if (whisperShowTimer) {
+      clearTimeout(whisperShowTimer);
+      whisperShowTimer = null;
+    }
+    if (activeWhisperIdx !== idx) {
+      activeWhisperIdx = idx;
+      starWhisperEl.textContent = whispers[idx];
+      starWhisperEl.hidden = false;
+      const tipX = clamp(sx + 16, 14, Math.max(14, vw - 275));
+      const tipY = clamp(sy - 20, 14, Math.max(14, vh - 80));
+      starWhisperEl.style.left = `${tipX.toFixed(0)}px`;
+      starWhisperEl.style.top = `${tipY.toFixed(0)}px`;
+      starWhisperEl.classList.add('is-shown');
+    }
+  }
+
+  function renderNightSky(elapsed) {
+    if (typeof ctx.beginPath !== 'function') return;
+    const skyAlpha = smoothstep(ZOOM_END - 0.6, ZOOM_END + 1.8, elapsed);
+    if (skyAlpha <= 0.01) return;
+
+    // Span the left dark sky up to the zoomed portrait edge (or full width on narrow mobile)
+    const skyWidth = vw > 820 ? Math.max(280, camera.countdownCenterX * 2.05) : vw;
+
+    // 1) Faint ambient field stars
+    for (let k = 0; k < FIELD_STARS.length; k++) {
+      const st = FIELD_STARS[k];
+      const sx = st.nx * vw;
+      const sy = st.ny * vh;
+      const tw = 0.6 + 0.4 * Math.sin(elapsed * st.freq + st.phase);
+      const a = st.alpha * tw * skyAlpha;
+      ctx.fillStyle = `rgba(215, 226, 248, ${a.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, st.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 2) Dec 12 constellations in the left sky (brighten softly on nearby cursor)
+    for (let c = 0; c < CONSTELLATIONS.length; c++) {
+      const con = CONSTELLATIONS[c];
+      let minDist = 9999;
+      if (cursor.active) {
+        for (let s = 0; s < con.stars.length; s++) {
+          const sx = con.stars[s][0] * skyWidth;
+          const sy = con.stars[s][1] * vh;
+          const d = Math.hypot(cursor.sx - sx, cursor.sy - sy);
+          if (d < minDist) minDist = d;
+        }
+      }
+      const hoverBoost = cursor.active ? (1 - smoothstep(35, 165, minDist)) : 0;
+      const lineAlpha = (0.075 + hoverBoost * 0.22) * skyAlpha;
+      const starAlpha = (0.28 + hoverBoost * 0.45) * skyAlpha;
+
+      ctx.strokeStyle = `rgba(198, 214, 242, ${lineAlpha.toFixed(3)})`;
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      for (let e = 0; e < con.edges.length; e++) {
+        const [aIdx, bIdx] = con.edges[e];
+        const a = con.stars[aIdx];
+        const b = con.stars[bIdx];
+        ctx.moveTo(a[0] * skyWidth, a[1] * vh);
+        ctx.lineTo(b[0] * skyWidth, b[1] * vh);
+      }
+      ctx.stroke();
+
+      for (let s = 0; s < con.stars.length; s++) {
+        const st = con.stars[s];
+        const sx = st[0] * skyWidth;
+        const sy = st[1] * vh;
+        const tw = 0.72 + 0.28 * Math.sin(elapsed * 1.4 + s * 1.7 + c);
+        ctx.fillStyle = `rgba(230, 238, 255, ${(starAlpha * tw).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, st[2] * (1 + hoverBoost * 0.35), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 3) 5 Hidden golden memory stars (hover/tap reveals floating memory whisper)
+    let hoveredStar = -1;
+    let hoveredX = 0;
+    let hoveredY = 0;
+    if (elapsed >= ZOOM_END) {
+      for (let m = 0; m < MEMORY_STARS.length; m++) {
+        const ms = MEMORY_STARS[m];
+        const sx = (vw > 820 ? ms.rx * skyWidth : (0.14 + ms.rx * 0.72) * vw);
+        const sy = (vw > 820 ? ms.ry * vh : (0.22 + (m % 2) * 0.08 + ms.ry * 0.45) * vh);
+        const d = cursor.active ? Math.hypot(cursor.sx - sx, cursor.sy - sy) : 9999;
+        const near = d < 30;
+        if (near && hoveredStar === -1) {
+          hoveredStar = m;
+          hoveredX = sx;
+          hoveredY = sy;
+        }
+        const tw = 0.62 + 0.38 * Math.sin(elapsed * 2.1 + ms.phase);
+        const glowA = (near ? 0.95 : 0.52 * tw) * skyAlpha;
+        const r = near ? 4.4 : 2.8;
+
+        // Soft champagne-gold halo
+        ctx.fillStyle = `rgba(245, 206, 146, ${(glowA * (near ? 0.32 : 0.16)).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r * 2.4, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Crisp 4-point star glint
+        ctx.fillStyle = `rgba(252, 232, 192, ${glowA.toFixed(3)})`;
+        ctx.beginPath();
+        for (let p = 0; p < 8; p++) {
+          const ang = (p * Math.PI) / 4;
+          const rad = p % 2 === 0 ? r * 1.45 : r * 0.32;
+          const px = sx + Math.cos(ang) * rad;
+          const py = sy + Math.sin(ang) * rad;
+          if (p === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+      updateMemoryWhisper(hoveredStar, hoveredX, hoveredY);
+    }
+  }
+
+  // =========================================================================
+  // 7. FULL-COLOR PORTRAIT BLOOM FINALE
+  // =========================================================================
+  const bloomState = {
+    active: false,
+    waveActive: false,
+    waveRadius: 0,
+    originX: FACE_CX,
+    originY: FACE_CY,
+    maxDist: Math.hypot(SRC_W, SRC_H),
+  };
+
+  function syncBloomButton() {
+    if (!bloomToggleBtn) return;
+    bloomToggleBtn.classList.toggle('is-active', bloomState.active);
+    bloomToggleBtn.setAttribute('aria-pressed', bloomState.active ? 'true' : 'false');
+    bloomToggleBtn.textContent = bloomState.active ? '✦ silver' : '✦ color';
+  }
+
+  function setBloom(nextActive, originPx, originPy) {
+    if (!hasColorData) return;
+    bloomState.active = nextActive;
+    bloomState.waveActive = true;
+    bloomState.waveRadius = 0;
+    bloomState.originX = typeof originPx === 'number' ? originPx : FACE_CX;
+    bloomState.originY = typeof originPy === 'number' ? originPy : FACE_CY;
+    syncBloomButton();
+  }
+
+  window.addEventListener('dblclick', (e) => {
+    if (e.target && e.target.closest && (e.target.closest('#reasons-nav') || e.target.closest('#bloom-toggle'))) {
+      return;
+    }
+    setBloom(!bloomState.active, camera.screenToPortraitX(e.clientX), camera.screenToPortraitY(e.clientY));
+  });
+
+  window.addEventListener('portrait:bloom', (e) => {
+    const desired = e && e.detail && typeof e.detail.active === 'boolean' ? e.detail.active : true;
+    setBloom(desired, FACE_CX, FACE_CY);
+  });
+
+  if (bloomToggleBtn) {
+    bloomToggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setBloom(!bloomState.active, FACE_CX, FACE_CY);
+    });
+  }
+
+  function switchPortrait(targetIdx) {
+    const safeIdx = clamp(Math.round(targetIdx) || 0, 0, PORTRAITS.length - 1);
+    if (safeIdx === activePortraitIdx) return;
+
+    const prevN = N;
+    morphPrevN = prevN;
+    for (let i = 0; i < prevN; i++) {
+      morphFromX[i] = lastSX[i];
+      morphFromY[i] = lastSY[i];
+      morphFromLum[i] = lastLum[i];
+      morphFromChar[i] = lastChar[i];
+    }
+
+    activePortraitIdx = safeIdx;
+    loadPortraitData(PORTRAITS[safeIdx], true);
+    rebuildStrayParticles();
+
+    for (let i = prevN; i < N; i++) {
+      const srcIdx = prevN > 0 ? Math.min(prevN - 1, Math.floor((i / N) * prevN)) : 0;
+      morphFromX[i] = morphFromX[srcIdx];
+      morphFromY[i] = morphFromY[srcIdx];
+      morphFromLum[i] = morphFromLum[srcIdx];
+      morphFromChar[i] = morphFromChar[srcIdx];
+    }
+
+    for (let i = 0; i < N; i++) {
+      colorReveal[i] = bloomState.active ? 1.0 : 0.0;
+    }
+
+    bloomState.maxDist = Math.hypot(SRC_W, SRC_H);
+    bloomState.originX = FACE_CX;
+    bloomState.originY = FACE_CY;
+    slideAge = 0;
+    morphActive = true;
+    morphProgress = 0;
+  }
+
+  window.addEventListener('portrait:select', (e) => {
+    const idx = e && e.detail && typeof e.detail.index === 'number' ? e.detail.index : 0;
+    switchPortrait(idx);
+  });
+
+  // =========================================================================
   // MAIN SIMULATION & RENDER LOOP (60 FPS)
   // =========================================================================
+  const countdownPanel = document.getElementById('countdown-panel');
+  let countdownShown = false;
+
   camera.resize();
   window.addEventListener('resize', () => camera.resize());
 
   let startTime = performance.now();
   let lastTime = startTime;
   let manualElapsed = null;
+  let slideAge = 0;
 
   function renderFrame(now) {
     const rawDt = (now - lastTime) * 0.001;
     const dt = clamp(rawDt, 0.001, 0.05);
     lastTime = now;
+    slideAge += dt;
 
     const elapsed = manualElapsed !== null ? manualElapsed : (now - startTime) * 0.001;
+
+    // Reveal the left-side countdown & subtle controls only after the Phase 2 zoom-in completes
+    const shouldShowCountdown = elapsed >= ZOOM_END;
+    if (shouldShowCountdown !== countdownShown) {
+      countdownShown = shouldShowCountdown;
+      if (countdownPanel && countdownPanel.classList) {
+        countdownPanel.classList.toggle('is-visible', shouldShowCountdown);
+      }
+      if (bloomToggleBtn && bloomToggleBtn.classList && hasColorData) {
+        bloomToggleBtn.classList.toggle('is-ready', shouldShowCountdown);
+      }
+    }
+
+    // Advance full-color bloom radial wave
+    if (bloomState.waveActive) {
+      bloomState.waveRadius += dt * 420;
+      if (bloomState.waveRadius >= bloomState.maxDist + 140) {
+        bloomState.waveActive = false;
+      }
+    }
+
+    // Advance stardust morph transition between portraits
+    let morphMp = 1.0;
+    let morphScatter = 0.0;
+    if (morphActive) {
+      morphProgress += dt / MORPH_DUR;
+      if (morphProgress >= 1.0) {
+        morphProgress = 1.0;
+        morphActive = false;
+      } else {
+        morphMp = smootherstep(0, 1, morphProgress);
+        morphScatter = Math.sin(morphProgress * Math.PI);
+      }
+    }
 
     // Update independent top-level systems
     camera.update(elapsed);
@@ -662,14 +1213,18 @@
 
     // Reset per-frame draw buckets
     bucketCnt.fill(0);
+    colorCnt = 0;
     glowCnt = 0;
 
     const scale = camera.scale;
     const offX = camera.offsetX;
     const offY = camera.offsetY;
     const interactRamp = smoothstep(2.5, 5.2, elapsed);
-    const curRadius = 96;
+    const curRadius = 104;
     const curRadiusSq = curRadius * curRadius;
+    const cursorColorFreshness = cursor.active ? clamp(1 - Math.max(0, cursor.idleTime - 0.35) / 1.25, 0, 1) : 0;
+    const colorRiseRate = 1 - Math.exp(-dt * 14.0);
+    const colorFadeDecay = Math.exp(-dt * 1.55);
 
     // Spring constants for smooth character scatter & return
     const springK = 28.0;
@@ -836,6 +1391,7 @@
       let forceX = 0;
       let forceY = 0;
       let rippleGlint = 0;
+      let targetColorReveal = 0;
 
       if (interactRamp > 0.01 && elapsed >= tLock) {
         // Region responsiveness: hair flows generously; core face/eyes stay gentle & recognizable
@@ -869,26 +1425,63 @@
             }
 
             rippleGlint += smoothF * 28 * resp;
+            if (cursorColorFreshness > 0.01) {
+              const cWave = smoothF * cursorColorFreshness * interactRamp;
+              if (cWave > targetColorReveal) targetColorReveal = cWave;
+            }
           }
         }
 
-        // 2) Expanding concentric ripple rings
+        // 2) Expanding concentric ripple rings (reveal original portrait color as they expand)
         for (let r = 0; r < ripples.length; r++) {
           const rp = ripples[r];
           const dx = px - rp.x;
           const dy = py - rp.y;
           const dist = Math.hypot(dx, dy);
           const band = Math.abs(dist - rp.radius);
-          if (band < 26 && dist > 1) {
-            const wave = Math.cos((band / 26) * Math.PI * 0.5);
+          if (band < 34 && dist > 1) {
+            const wave = Math.cos((band / 34) * Math.PI * 0.5);
             const env = (1 - rp.age / rp.life) * rp.strength * wave * wave;
-            const nx = dx / dist;
-            const ny = dy / dist;
-            const rPush = 240 * env * resp * interactRamp;
-            forceX += nx * rPush;
-            forceY += ny * rPush;
-            rippleGlint += env * 34;
+            if (band < 26) {
+              const bWave = Math.cos((band / 26) * Math.PI * 0.5);
+              const bEnv = (1 - rp.age / rp.life) * rp.strength * bWave * bWave;
+              const nx = dx / dist;
+              const ny = dy / dist;
+              const rPush = 240 * bEnv * resp * interactRamp;
+              forceX += nx * rPush;
+              forceY += ny * rPush;
+              rippleGlint += bEnv * 34;
+            }
+            const cEnv = Math.min(1.0, env * 1.55) * interactRamp;
+            if (cEnv > targetColorReveal) targetColorReveal = cEnv;
           }
+        }
+      }
+
+      if (hasColorData) {
+        if (bloomState.active) {
+          let cellBloom = 1.0;
+          if (bloomState.waveActive) {
+            const bd = Math.hypot(px - bloomState.originX, py - bloomState.originY);
+            cellBloom = 1 - smoothstep(bloomState.waveRadius - 95, bloomState.waveRadius, bd);
+            const band = Math.abs(bd - bloomState.waveRadius);
+            if (band < 48) {
+              const w = Math.cos((band / 48) * Math.PI * 0.5);
+              rippleGlint += w * w * 26;
+            }
+          }
+          if (cellBloom > targetColorReveal) targetColorReveal = cellBloom;
+        } else if (bloomState.waveActive) {
+          const bd = Math.hypot(px - bloomState.originX, py - bloomState.originY);
+          const keepColor = smoothstep(bloomState.waveRadius - 95, bloomState.waveRadius, bd);
+          if (keepColor > targetColorReveal) targetColorReveal = keepColor;
+        }
+
+        if (targetColorReveal > colorReveal[i]) {
+          colorReveal[i] += (targetColorReveal - colorReveal[i]) * colorRiseRate;
+        } else {
+          colorReveal[i] *= colorFadeDecay;
+          if (colorReveal[i] < 0.008) colorReveal[i] = 0;
         }
       }
 
@@ -922,19 +1515,63 @@
 
       if (charIdx <= 0 || lum < 16) continue;
 
-      // Project to screen space
-      const sx = offX + px * scale;
-      const sy = offY + py * scale;
+      // Project to screen space (or interpolate stardust morph trajectory)
+      let sx = offX + px * scale;
+      let sy = offY + py * scale;
+      if (morphActive) {
+        const ang = seedA[i] * Math.PI * 2 + morphProgress * 2.5;
+        const amp = (24 + seedB[i] * 72) * morphScatter;
+        sx = morphFromX[i] + (sx - morphFromX[i]) * morphMp + Math.cos(ang) * amp;
+        sy = morphFromY[i] + (sy - morphFromY[i]) * morphMp + Math.sin(ang) * amp - morphScatter * 12;
+        lum = clamp(morphFromLum[i] + (lum - morphFromLum[i]) * morphMp + morphScatter * 36, 0, 255);
+        if (morphScatter > 0.42) {
+          charIdx = clamp(1 + (Math.floor(elapsed * 12 + seedC[i] * 10) % 9), 1, RAMP_LEN - 1);
+          extraGlow += morphScatter * 0.28;
+        }
+      }
+
+      lastSX[i] = sx;
+      lastSY[i] = sy;
+      lastLum[i] = lum;
+      lastChar[i] = charIdx;
 
       // Frustum cull (vital for crisp 60 FPS during close-up zoom!)
       if (sx < -24 || sx > vw + 24 || sy < -24 || sy > vh + 24) continue;
 
-      // Assign into monochrome luminance bucket
+      // Assign into monochrome luminance bucket or live color-reveal pass
       const bIdx = clamp(Math.floor(((lum - 16) / 239) * (BUCKETS - 1)), 0, BUCKETS - 1);
-      const pos = bucketCnt[bIdx]++;
-      bucketChar[bIdx][pos] = charIdx;
-      bucketX[bIdx][pos] = sx;
-      bucketY[bIdx][pos] = sy;
+      const rev = colorReveal[i];
+      if (hasColorData && rev >= 0.02) {
+        const tCol = rev * rev * (3 - 2 * rev);
+        let tr, tg, tb;
+        if ((reg === R_EYE_L || reg === R_EYE_R) && eyeSystem.blink > 0.15 && lum > 100) {
+          const skinScale = lum / 155;
+          tr = clamp(206 * skinScale, 0, 255);
+          tg = clamp(146 * skinScale, 0, 255);
+          tb = clamp(98 * skinScale, 0, 255);
+        } else {
+          const lumScale = baseLum[i] > 10 ? lum / baseLum[i] : lum / 128;
+          tr = clamp(colR[i] * lumScale, 0, 255);
+          tg = clamp(colG[i] * lumScale, 0, 255);
+          tb = clamp(colB[i] * lumScale, 0, 255);
+        }
+        const mr = PALETTE_R[bIdx];
+        const mg = PALETTE_G[bIdx];
+        const mb = PALETTE_B[bIdx];
+        const rr = Math.round(mr + (tr - mr) * tCol) & 252;
+        const rg = Math.round(mg + (tg - mg) * tCol) >> 2;
+        const rb = Math.round(mb + (tb - mb) * tCol) >> 2;
+        colorChar[colorCnt] = charIdx;
+        colorX[colorCnt] = sx;
+        colorY[colorCnt] = sy;
+        colorKey[colorCnt] = (rr << 12) | (rg << 6) | rb;
+        colorCnt++;
+      } else {
+        const pos = bucketCnt[bIdx]++;
+        bucketChar[bIdx][pos] = charIdx;
+        bucketX[bIdx][pos] = sx;
+        bucketY[bIdx][pos] = sy;
+      }
 
       // Subtle glow contribution for brightest highlights & shimmering eyes
       if (lum > 186 || extraGlow > 0.14) {
@@ -944,6 +1581,32 @@
         glowY[glowCnt] = sy;
         glowAlpha[glowCnt] = gStrength;
         glowCnt++;
+      }
+    }
+
+    // Retiring particles when morphing to a portrait with fewer cells dissolve gracefully into stardust
+    if (morphActive && morphPrevN > N) {
+      const fadeOut = (1 - morphMp) * (1 - morphMp);
+      if (fadeOut > 0.04) {
+        for (let i = N; i < morphPrevN; i++) {
+          const lum = morphFromLum[i] * fadeOut;
+          if (lum < 18) continue;
+          const dstIdx = Math.min(N - 1, Math.floor((i / morphPrevN) * N));
+          const tx = offX + baseX[dstIdx] * scale;
+          const ty = offY + baseY[dstIdx] * scale;
+          const ang = hash01(i * 3.7) * Math.PI * 2 + morphProgress * 2.5;
+          const amp = (28 + hash01(i * 7.1) * 76) * morphScatter;
+          const sx = morphFromX[i] + (tx - morphFromX[i]) * morphMp + Math.cos(ang) * amp;
+          const sy = morphFromY[i] + (ty - morphFromY[i]) * morphMp + Math.sin(ang) * amp - morphScatter * 14;
+          if (sx < -24 || sx > vw + 24 || sy < -24 || sy > vh + 24) continue;
+          const bIdx = clamp(Math.floor(((lum - 16) / 239) * (BUCKETS - 1)), 0, BUCKETS - 1);
+          const pos = bucketCnt[bIdx]++;
+          bucketChar[bIdx][pos] = morphScatter > 0.35
+            ? clamp(1 + (Math.floor(elapsed * 12 + i * 0.37) % 9), 1, RAMP_LEN - 1)
+            : morphFromChar[i];
+          bucketX[bIdx][pos] = sx;
+          bucketY[bIdx][pos] = sy;
+        }
       }
     }
 
@@ -1021,6 +1684,9 @@
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, vw, vh);
 
+    // Subtle Dec 12 night sky constellations & hidden golden memory stars behind the portrait
+    renderNightSky(elapsed);
+
     // Font size scales dynamically with camera zoom so characters stay razor-sharp during zoom
     const fontSize = Math.max(5.5, CELL_H * scale * 1.13);
     ctx.font = `500 ${fontSize.toFixed(2)}px "SF Mono", "Menlo", "Consolas", "Liberation Mono", "Courier New", monospace`;
@@ -1036,6 +1702,19 @@
       const ys = bucketY[b];
       for (let j = 0; j < cnt; j++) {
         ctx.fillText(RAMP[chars[j]], xs[j], ys[j]);
+      }
+    }
+
+    // Draw color-revealed cells from cursor & expanding ripples
+    if (colorCnt > 0) {
+      let prevKey = -1;
+      for (let j = 0; j < colorCnt; j++) {
+        const k = colorKey[j];
+        if (k !== prevKey) {
+          ctx.fillStyle = getColorCss(k);
+          prevKey = k;
+        }
+        ctx.fillText(RAMP[colorChar[j]], colorX[j], colorY[j]);
       }
     }
 
@@ -1081,14 +1760,21 @@
     setBlink(b) { eyeSystem.forcedBlink = b; },
     setCursor(x, y) { cursor.onMove(x, y); },
     clearCursor() { cursor.onLeave(); },
+    triggerColorBloom(active = true) { setBloom(active, FACE_CX, FACE_CY); },
+    selectPortrait(idx) { switchPortrait(idx); },
     getStats() {
       return {
+        portraitIndex: activePortraitIdx,
+        portraitCount: PORTRAITS.length,
         cells: N,
+        morphActive,
+        morphProgress,
         scale: camera.scale,
         zoomProgress: camera.zoomProgress,
         blink: eyeSystem.blink,
         gazeX: eyeSystem.gazeX,
         gazeY: eyeSystem.gazeY,
+        colorBloom: bloomState.active,
       };
     }
   };
